@@ -49,6 +49,7 @@
 #include "coord/rmr/rmr.h"
 #include "hiredis/async.h"
 #include "coord/rmr/reply.h"
+#include "prefetch_commands.h"
 #include "coord/rmr/redis_cluster.h"
 #include "coord/rmr/redise.h"
 #include "coord/config.h"
@@ -1412,6 +1413,8 @@ int RediSearch_InitModuleInternal(RedisModuleCtx *ctx) {
          0, "", !IsEnterprise()))
   RM_TRY(RMCreateSearchCommand(ctx, RS_ALIASDEL_IF_EX, AliasDelIfExCommand,
          "write", 0, 0, 0, "", !IsEnterprise()))
+
+  return REDISMODULE_OK;
   return REDISMODULE_OK;
 }
 
@@ -3795,6 +3798,7 @@ RedisModule_OnLoad(RedisModuleCtx *ctx, RedisModuleString **argv, int argc) {
     RM_TRY(RMCreateSearchCommand(ctx, "FT.CURSOR", SafeCmd(CursorCommand), "readonly", 0, 0, -1, "read", false))
   }
   RM_TRY(RMCreateSearchCommand(ctx, "FT.SPELLCHECK", SafeCmd(SpellCheckCommandHandler), "readonly", 0, 0, -1, "", false))
+  RM_TRY(RMCreateSearchCommand(ctx, "FT.PREFETCH", SafeCmd(PrefetchCommand), "readonly", 0, 0, -1, "read", false))
   // Assumes "_FT.DEBUG" is registered (from `RediSearch_InitModuleInternal`)
   RM_TRY(RegisterCoordDebugCommands(RedisModule_GetCommand(ctx, "_FT.DEBUG")));
 
