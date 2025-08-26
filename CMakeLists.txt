@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.13)
 
+# Generate compile_commands.json for clangd
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 get_filename_component(root ${CMAKE_CURRENT_LIST_DIR} ABSOLUTE)
 get_filename_component(binroot ${CMAKE_CURRENT_BINARY_DIR}/.. ABSOLUTE)
 
@@ -70,6 +73,7 @@ option(VERBOSE_UTESTS "Enable verbose unit tests" OFF)
 option(ENABLE_ASSERT "Enable assertions" OFF)
 option(MAX_WORKER_THREADS "Override them maximum parallel worker threads allowed in thread-pool" "")
 option(BUILD_TESTING "Enable testing for cpu-features dep" OFF)
+option(USE_LIBNUMA "Enable NUMA support using libnuma" ON)
 
 
 #----------------------------------------------------------------------------------------------
@@ -97,6 +101,7 @@ setup_cc_options()
 
 # Sanitizer settings
 message(STATUS "SAN: ${SAN}")
+message(STATUS "USE_LIBNUMA: ${USE_LIBNUMA}")
 if(SAN)
     if(SAN STREQUAL "address")
         set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-omit-frame-pointer -fsanitize=address -fsanitize-recover=all")
@@ -178,6 +183,23 @@ endif()
 
 set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${CMAKE_LD_FLAGS}")
 
+# NUMA support configuration
+set(NUMA_LIBS "")
+if(USE_LIBNUMA)
+    if(NOT APPLE)  # libnuma is Linux-specific
+        find_library(NUMA_LIBRARY NAMES numa)
+        if(NUMA_LIBRARY)
+            message(STATUS "Found libnuma: ${NUMA_LIBRARY}")
+            set(NUMA_LIBS numa)
+            add_compile_definitions(USE_LIBNUMA=1)
+        else()
+            message(WARNING "libnuma requested but not found. NUMA support will be disabled.")
+        endif()
+    else()
+        message(WARNING "libnuma is not available on macOS. NUMA support will be disabled.")
+    endif()
+endif()
+
 # On debug artifacts, enable assertions
 if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR ENABLE_ASSERT)
     add_compile_definitions(ENABLE_ASSERT=1)
@@ -225,6 +247,7 @@ add_subdirectory(deps/libuv)
 option(VECSIM_BUILD_TESTS "Build vecsim tests" OFF)
 
 add_subdirectory(deps/VectorSimilarity)
+
 add_subdirectory(src/geometry)
 add_subdirectory(src/util/hash)
 add_subdirectory(src/coord)
@@ -253,6 +276,7 @@ file(GLOB SOURCES
     "deps/cndict/cndict_data.c"
     "deps/libnu/*.c"
     "deps/miniz/*.c"
+    "deps/base64/*.c"
     "deps/fast_float/*.c"
     "deps/thpool/*.c"
     "deps/triemap/*.c"
@@ -288,8 +312,10 @@ target_link_libraries(redisearch
         uv_a
         ${HIREDIS_LIBS}
         ${SSL_LIBS}
+        ${NUMA_LIBS}
         ${CMAKE_LD_LIBS})
 
+# INFO: Comment out the following line if you want to keep debug symbols in the final shared object.
 extract_debug_symbols(redisearch)
 add_dependencies(redisearch VectorSimilarity)
 add_dependencies(redisearch uv_a)
