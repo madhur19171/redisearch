@@ -10,52 +10,69 @@
 #pragma once
 
 #include <stdbool.h>
+#include <dlfcn.h>
 #include "redismodule.h"
 #include "util/logging.h"
 
-// PREFETCH command constants
-#define PREFETCH_DEFAULT_K 10
-#define PREFETCH_DEFAULT_EF 50
-#define PREFETCH_MAX_K 1000
-#define PREFETCH_MAX_EF 10000
-
-// PREFETCH command types
+// PREFETCH command types for dynamic library management
 typedef enum {
-    PREFETCH_TYPE_NEIGHBORS,    // Prefetch neighbor nodes
-    PREFETCH_TYPE_METADATA,     // Prefetch node metadata  
-    PREFETCH_TYPE_VECTORS,      // Prefetch vector data
-    PREFETCH_TYPE_PATHS,        // Prefetch search paths
-    PREFETCH_TYPE_WARMUP        // Warmup cache with popular nodes
+    PREFETCH_TYPE_LOAD,         // Load a prefetch policy library
+    PREFETCH_TYPE_UNLOAD,       // Unload the current prefetch library
+    PREFETCH_TYPE_RELOAD,       // Reload the current prefetch library
+    PREFETCH_TYPE_STATUS,       // Get status of loaded prefetch library
+    PREFETCH_TYPE_CONFIG        // Configure prefetch library parameters
 } PrefetchType;
+
+// Dynamic library interface structure
+typedef struct PrefetchLibraryInterface {
+    void *handle;                           // dlopen handle
+    char *library_path;                     // Path to the loaded library
+    char *library_name;                     // Name/identifier of the library
+    bool is_loaded;                         // Whether library is currently loaded
+    
+    // Function pointers to library interface
+    int (*init_prefetcher)(void *hnsw_index, const char *config);
+    int (*cleanup_prefetcher)(void);
+    int (*set_policy)(const char *policy_name, const char *params);
+    int (*get_status)(char *status_buffer, size_t buffer_size);
+    int (*execute_prefetch)(void *context);
+} PrefetchLibraryInterface;
 
 // PREFETCH command structure
 typedef struct PrefetchParams {
     PrefetchType type;
-    size_t k;                   // Number of neighbors/items to prefetch
-    size_t ef;                  // Search effort parameter
-    double radius;              // For range-based prefetching
-    const char* fieldName;      // Vector field name
-    const void* queryVector;    // Query vector for similarity-based prefetch
-    size_t vectorLen;           // Length of query vector
-    bool warmCache;             // Whether to warm cache
-    bool async;                 // Asynchronous prefetching
+    const char* libraryPath;        // Path to dynamic library to load
+    const char* libraryName;        // Name/identifier for the library
+    const char* configParams;       // Configuration parameters
+    const char* policyName;         // Policy name for configuration
+    bool forceReload;               // Force reload even if same library
 } PrefetchParams;
 
+// Global prefetch library state
+extern PrefetchLibraryInterface g_prefetch_lib;
+
 // Function declarations for PREFETCH commands
-int PrefetchNeighborsCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
-int PrefetchMetadataCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
-int PrefetchVectorsCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
-int PrefetchPathsCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
-int PrefetchWarmupCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
-int PrefetchInfoCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
+int PrefetchLoadCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
+int PrefetchUnloadCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
+int PrefetchReloadCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
+int PrefetchStatusCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
+int PrefetchConfigCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
 
 // Generic PREFETCH command handler
 int PrefetchCommand(RedisModuleCtx *ctx, RedisModuleString **argv, int argc);
 
-// Helper functions
-static int parsePrefetchParams(RedisModuleString **argv, int argc, PrefetchParams *params);
-static int validatePrefetchParams(const PrefetchParams *params);
-static int executePrefetchOperation(RedisModuleCtx *ctx, const char *indexName, const PrefetchParams *params);
+// Dynamic library management functions
+int loadPrefetchLibrary(RedisModuleCtx *ctx, const char *libraryPath, const char *libraryName);
+int unloadPrefetchLibrary(RedisModuleCtx *ctx);
+int reloadPrefetchLibrary(RedisModuleCtx *ctx);
+int getPrefetchLibraryStatus(RedisModuleCtx *ctx, char *status_buffer, size_t buffer_size);
+
+// Shim layer interface functions
+int shimInitPrefetcher(void *hnsw_index, const char *config);
+int shimCleanupPrefetcher(void);
+int shimSetPolicy(const char *policy_name, const char *params);
+int shimGetStatus(char *status_buffer, size_t buffer_size);
+int shimExecutePrefetch(void *context);
 
 // HNSW integration functions
 static int prefetchHNSWNeighbors(RedisModuleCtx *ctx, void *hnswIndex, const PrefetchParams *params);
