@@ -102,6 +102,13 @@ typedef struct priority_queue {
 } priorityJobqueue;
 
 /* Threadpool */
+/* Worker thread context - contains worker-specific information */
+typedef struct {
+    struct redisearch_thpool_t *thpool_p;
+    int worker_id;           /* Sequential worker ID (0, 1, 2, ...) */
+    size_t total_workers;    /* Total number of workers in pool */
+} worker_thread_context_t;
+
 typedef struct redisearch_thpool_t {
   size_t n_threads;
   volatile atomic_size_t num_threads_alive;   /* threads currently alive   */
@@ -113,8 +120,12 @@ typedef struct redisearch_thpool_t {
                                                 limited to 11 bytes length (including the
                                                 null byte) to leave room for
                                                 '-<thread id>'*/
+  worker_thread_context_t *worker_contexts;  /* Array of worker contexts */
 } redisearch_thpool_t;
 /* ========================== PROTOTYPES ============================ */
+
+/* Forward declaration for HNSW bridge function - weak linkage allows it to be optional */
+extern void hnsw_init_thread_locals(int worker_id, size_t total_workers) __attribute__((weak));
 
 static void redisearch_thpool_verify_init(redisearch_thpool_t *thpool_p);
 static void redisearch_thpool_lock(redisearch_thpool_t *thpool_p);
@@ -125,8 +136,8 @@ static void redisearch_thpool_push_chain_verify_init_threads(redisearch_thpool_t
                                                              size_t num,
                                                              thpool_priority priority);
 
-static int thread_init(redisearch_thpool_t *thpool_p);
-static void *thread_do(redisearch_thpool_t *thpool_p);
+static int thread_init(redisearch_thpool_t *thpool_p, int worker_id);
+static void *thread_do(worker_thread_context_t *worker_ctx);
 
 static int jobqueue_init(jobqueue *jobqueue_p);
 static void jobqueue_clear(jobqueue *jobqueue_p);
@@ -205,6 +216,21 @@ struct redisearch_thpool_t *redisearch_thpool_create(size_t num_threads, size_t 
   thpool_p->num_threads_alive = 0;
   thpool_p->state = THPOOL_UNINITIALIZED;
   thpool_p->total_jobs_done = 0;
+
+  /* Allocate worker contexts array */
+  if (num_threads > 0) {
+    thpool_p->worker_contexts = (worker_thread_context_t *)rm_malloc(
+        sizeof(worker_thread_context_t) * num_threads);
+    if (thpool_p->worker_contexts == NULL) {
+      if (log)
+        log("warning", "redisearch_thpool_create(): Could not allocate memory "
+                       "for worker contexts");
+      rm_free(thpool_p);
+      return NULL;
+    }
+  } else {
+    thpool_p->worker_contexts = NULL;
+  }
 
   /* Seed the random number generator for the threads ids. */
   srand(time(NULL));
@@ -293,8 +319,9 @@ static void redisearch_thpool_verify_init(struct redisearch_thpool_t *thpool_p) 
   }
 
   /* Add new threads if needed */
+  size_t current_threads = thpool_p->num_threads_alive;
   for (size_t n = 0; n < n_new_threads; n++) {
-    thread_init(thpool_p);
+    thread_init(thpool_p, (int)(current_threads + n));
   }
 
   /* Wait for threads to initialize */
@@ -364,8 +391,9 @@ size_t redisearch_thpool_add_threads(redisearch_thpool_t *thpool_p,
     return n_threads;
 
   /* Add new threads */
+  size_t current_threads = thpool_p->num_threads_alive;
   for (size_t n = 0; n < n_threads_to_add; n++) {
-    thread_init(thpool_p);
+    thread_init(thpool_p, (int)(current_threads + n));
   }
 
   /* Wait until `num_threads_alive` == `n_threads` */
@@ -543,6 +571,11 @@ void redisearch_thpool_destroy(redisearch_thpool_t *thpool_p) {
   /* Job queue cleanup */
   priority_queue_destroy(&thpool_p->jobqueues);
 
+  /* Free worker contexts */
+  if (thpool_p->worker_contexts) {
+    rm_free(thpool_p->worker_contexts);
+  }
+
   rm_free(thpool_p);
 }
 
@@ -619,31 +652,38 @@ void redisearch_thpool_resume_threads(redisearch_thpool_t *thpool_p) {
 
 /* Initialize a thread in the thread pool
  *
- * @param thread        address to the pointer of the thread to be created
- * @param id            id to be given to the thread
+ * @param thpool_p      pointer to the thread pool
+ * @param worker_id     sequential worker ID (0, 1, 2, ...)
  * @return 0 on success, -1 otherwise.
  */
-static int thread_init(redisearch_thpool_t *thpool_p) {
+static int thread_init(redisearch_thpool_t *thpool_p, int worker_id) {
+  worker_thread_context_t *ctx = &thpool_p->worker_contexts[worker_id];
+  ctx->thpool_p = thpool_p;
+  ctx->worker_id = worker_id;
+  ctx->total_workers = thpool_p->n_threads;
+  
   pthread_t thread_id;
-  pthread_create(&thread_id, NULL, (void *(*)(void *))thread_do, thpool_p);
+  pthread_create(&thread_id, NULL, (void *(*)(void *))thread_do, ctx);
   pthread_detach(thread_id);
   return 0;
 }
 
-/* What each thread is doing
+/* What each worker thread is doing
  *
  * In principle this is an endless loop. The only time this loop gets
  * interrupted is once thpool_destroy() is invoked or the program exits.
  *
- * @param  thread        thread that will run this function
+ * @param  worker_ctx    worker context containing thread information
  * @return nothing
  */
-static void *thread_do(redisearch_thpool_t *thpool_p) {
+static void *thread_do(worker_thread_context_t *worker_ctx) {
+  redisearch_thpool_t *thpool_p = worker_ctx->thpool_p;
+  int worker_id = worker_ctx->worker_id;
+  size_t total_workers = worker_ctx->total_workers;
 
-  /* Set thread name for profiling and debugging */
+  /* Set thread name with proper worker ID */
   char thread_name[16] = {0};
-  unsigned short random_id = rand() % 10000U;
-  snprintf(thread_name, sizeof(thread_name), "%s-%04u", thpool_p->name, random_id);
+  snprintf(thread_name, sizeof(thread_name), "%s-w%02d", thpool_p->name, worker_id);
 
 #if defined(__linux__)
   /* Use prctl instead to prevent using _GNU_SOURCE flag and implicit
@@ -657,7 +697,13 @@ static void *thread_do(redisearch_thpool_t *thpool_p) {
       "thread_do(): pthread_setname_np is not supported on this system")
 #endif
 
-  LOG_IF_EXISTS("verbose", "Creating background thread: %s", thread_name)
+  LOG_IF_EXISTS("verbose", "Creating worker thread: %s (ID: %d/%zu)", 
+                thread_name, worker_id, total_workers);
+
+  /* Initialize thread-local variables for HNSW if the function is available */
+  if (hnsw_init_thread_locals) {
+    hnsw_init_thread_locals(worker_id, total_workers);
+  }
 
   /* Mark thread as alive (initialized) */
   thpool_p->num_threads_alive += 1;
