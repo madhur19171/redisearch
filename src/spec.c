@@ -652,6 +652,9 @@ static int parseVectorField_hnsw(FieldSpec *fs, VecSimParams *params, ArgsCursor
   bool mandsize = false;
   bool mandmetric = false;
 
+  // Get the current number of worker threads from RedisSearch configuration
+  params->algoParams.hnswParams.totalWorkers = RSGlobalConfig.numWorkerThreads;
+
   // Get number of parameters
   size_t expNumParam, numParam = 0;
   if ((rc = AC_GetSize(ac, &expNumParam, 0)) != AC_OK) {
@@ -960,6 +963,7 @@ static int parseVectorField(IndexSpec *sp, StrongRef sp_ref, FieldSpec *fs, Args
     params->algoParams.hnswParams.M = HNSW_DEFAULT_M;
     params->algoParams.hnswParams.efConstruction = HNSW_DEFAULT_EF_C;
     params->algoParams.hnswParams.efRuntime = HNSW_DEFAULT_EF_RT;
+    params->algoParams.hnswParams.totalWorkers = RSGlobalConfig.numWorkerThreads;
     params->algoParams.hnswParams.multi = multi;
     // Point to the same logCtx as the external wrapping VecSimParams object, which is the owner.
     params->logCtx = logCtx;
