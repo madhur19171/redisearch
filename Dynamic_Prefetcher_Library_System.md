@@ -707,7 +707,25 @@ perWorkerNumberOfQueries[hnsw_get_worker_id()]++;
 
 ### Critical Structural Improvements
 
-#### 1. Invert Prefetch Control Flow: Worker-Push to Prefetcher-Pull (CRITICAL)
+#### 1. FT.PREFETCH Command for Data Pinning (NON-CRITICAL)
+**Current Issue**: Metadata pinning behavior is currently defined in Config header and triggered automatically by the first query seen by the topKQuery function in hnsw.h. This approach:
+- Uses blocking calls from MKD prefetcher library to ensure migration requests are not dropped
+- Triggers pinning sequence automatically during the first query, which may not be optimal timing
+- Couples data pinning behavior with query processing flow
+
+**Desired Solution**: Implement a dedicated FT.PREFETCH command that explicitly calls an HNSW function to pin data to the appropriate memory location (DRAM or CXL). This would:
+- Provide explicit control over when metadata/vector data pinning occurs
+- Decouple pinning operations from query processing
+- Allow administrators to choose optimal timing for memory tier migrations
+- Enable pinning operations during maintenance windows or low-traffic periods
+
+**Proposed Implementation**:
+- Add new FT.PREFETCH PIN subcommand (e.g., `FT.PREFETCH PIN <index> <data_type> <tier>`)
+- Create corresponding HNSW function to handle explicit pinning requests
+- Remove automatic pinning from topKQuery function
+- Support pinning of different data types (metadata, vector data) to different memory tiers
+
+#### 2. Invert Prefetch Control Flow: Worker-Push to Prefetcher-Pull (CRITICAL)
 **Current Architecture Problem**:
 Currently, the worker thread is responsible for pushing prefetch hints to the prefetcher. This creates several issues:
 - **Policy Logic in Core Redis**: Prefetch policy decisions are embedded in the worker thread code (skipping first few candidate set elements, selecting next few elements)
@@ -1045,5 +1063,3 @@ Branches to use:
 - redis: Main, tag 8.2.0 GA
 - redisearch: main
 - VectorSimilarity: tiering branch has dynamic library loading and unloading, customMM has custom memory management but without dynamic library loading
-
-TODO: Class array for counters gives seg faults. Couple of commit back, it didn't !!!!!
